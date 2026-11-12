@@ -18,7 +18,7 @@ without a C++ toolchain or a compile-on-open step.
 
 > Built from [`hoodtronik/Unreal-MCP-Ultra`](https://github.com/hoodtronik/Unreal-MCP-Ultra)
 > (formerly `ue5-mcp`) @ commit
-> [`9ac34fa`](https://github.com/hoodtronik/Unreal-MCP-Ultra/commit/9ac34fa) (branch `main`).
+> [`fa83d35`](https://github.com/hoodtronik/Unreal-MCP-Ultra/commit/fa83d35) (branch `main`).
 >
 > **New in this build — level Blueprints on demand.** Every tool that takes a Blueprint name
 > now accepts a map name too, and if that map has no Level Blueprint yet one is created for it

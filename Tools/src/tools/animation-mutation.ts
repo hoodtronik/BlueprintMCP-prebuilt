@@ -1,8 +1,57 @@
 import type { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import { z } from "zod";
 import { ensureUE, uePost } from "../ue-bridge.js";
+import { withAnimGuards } from "./anim-guard.js";
+import { runPose } from "./posing.js";
 
-export function registerAnimationTools(server: McpServer): void {
+
+// CLAUDE-NOTE (2026-10-22, live): a node property that is ALSO an exposed input pin (TwoBoneIK EffectorLocation, Alpha...)
+// is compiled from the PIN's default, not the property - writing Node.EffectorLocation alone left the pin at (0,0,0) and
+// the hand reached for the floor (hand_r at 88 cm instead of the 140 cm target). After a property write, mirror each
+// written value onto the same-named visible input pin (UE text "(X=1,Y=2,Z=3)" -> pin text "1,2,3").
+export function pinDefaultFromText(v: string): string {
+  const t = v.trim();
+  if (/^true$/i.test(t) || /^false$/i.test(t)) return t.toLowerCase();
+  // CLAUDE-NOTE (2026-10-22, live): an FTransform value (FABRIK EffectorTransform) has nested structs and was passed
+  // through unchanged - the pin kept (0,0,0) and the hand reached for the origin. Transform pins take
+  // "tx,ty,tz|pitch,yaw,roll|sx,sy,sz"; the quaternion is converted to a rotator.
+  if (/Translation=\(/.test(t)) {
+    const g = (k: string) => { const m = new RegExp(`${k}=\\(([^)]*)\\)`).exec(t); return m ? Object.fromEntries(m[1].split(",").map((kv) => kv.split("=").map((x) => x.trim()))) : null; };
+    const tr = g("Translation"), q = g("Rotation"), sc = g("Scale3D");
+    const n = (o: any, k: string, d: number) => (o && o[k] !== undefined ? Number(o[k]) : d);
+    const [x, y, z, w] = [n(q, "X", 0), n(q, "Y", 0), n(q, "Z", 0), n(q, "W", 1)];
+    const deg = 180 / Math.PI;
+    const sp = 2 * (w * y - z * x);
+    const pitch = Math.abs(sp) >= 1 ? Math.sign(sp) * 90 : Math.asin(sp) * deg;
+    const yaw = Math.atan2(2 * (w * z + x * y), 1 - 2 * (y * y + z * z)) * deg;
+    const roll = Math.atan2(2 * (w * x + y * z), 1 - 2 * (x * x + y * y)) * deg;
+    const r = (a: number) => String(Math.round(a * 1e6) / 1e6);
+    return `${r(n(tr, "X", 0))},${r(n(tr, "Y", 0))},${r(n(tr, "Z", 0))}|${r(pitch)},${r(yaw)},${r(roll)}|${r(n(sc, "X", 1))},${r(n(sc, "Y", 1))},${r(n(sc, "Z", 1))}`;
+  }
+  const m = /^\((.*)\)$/.exec(t);
+  if (m && /^[A-Za-z]+=/.test(m[1])) {
+    const vals = m[1].split(",").map((kv) => kv.split("=")[1]);
+    if (vals.every((x) => x !== undefined && /^-?[0-9.eE+-]+$/.test(x))) return vals.map((x) => String(Number(x))).join(",");
+  }
+  return t;
+}
+
+export async function syncPins(blueprint: string, nodeId: string, props: Record<string, string> | undefined, pins: any[] | undefined): Promise<string[]> {
+  if (!props || !pins) return [];
+  const inPins = new Set(pins.filter((p) => p.dir === "in").map((p) => p.name));
+  const out: string[] = [];
+  for (const [path, val] of Object.entries(props)) {
+    const leaf = path.split(".").slice(1).join(".");
+    if (!leaf || leaf.includes(".") || !inPins.has(leaf)) continue;
+    const r = await uePost("/api/set-pin-default", { blueprint, nodeId, pinName: leaf, value: pinDefaultFromText(String(val)) });
+    out.push(r?.error ? `pin ${leaf}: ${r.error}` : `pin ${leaf} = ${pinDefaultFromText(String(val))}`);
+  }
+  return out;
+}
+
+export function registerAnimationTools(baseServer: McpServer): void {
+  // CLAUDE-NOTE (2026-10-21): every ABP tool below goes through withAnimGuards (asset resolution + compile check).
+  const server = withAnimGuards(baseServer);
   // ---------------------------------------------------------------------------
   // create_anim_blueprint
   // ---------------------------------------------------------------------------
@@ -204,20 +253,27 @@ export function registerAnimationTools(server: McpServer): void {
 
   server.tool(
     "add_anim_node",
-    "Add an animation node (sequence player, blend space, state machine) to an AnimGraph.",
+    "Add an animation node to an AnimGraph: SequencePlayer, BlendSpacePlayer, StateMachine, Slot (montages play " +
+      "through it; slotName default DefaultSlot, registered on the skeleton if missing) or PoseBlender (a PoseAsset's " +
+      "poses weighted by curves).",
     {
       blueprint: z.string().describe("Animation Blueprint name or path"),
       graph: z.string().optional().describe("Target graph name (default: AnimGraph)"),
-      nodeType: z.enum(["SequencePlayer", "BlendSpacePlayer", "StateMachine"]).describe("Type of anim node to add"),
-      animationAsset: z.string().optional().describe("Animation/blend space asset name to assign"),
+      nodeType: z.string().describe("SequencePlayer | BlendSpacePlayer | StateMachine | Slot | PoseBlender, or ANY AnimGraph node class (e.g. AnimGraphNode_TwoBoneIK, LayeredBoneBlend, LookAt, ModifyBone, BlendListByBool, CopyPoseFromMesh, ApplyAdditive)."),
+      properties: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])).optional()
+        .describe("Node property paths -> UE text values, read back, e.g. {'Node.IKBone.BoneName': 'hand_r', 'Node.EffectorLocation': '(X=10,Y=0,Z=150)'}."),
+      animationAsset: z.string().optional().describe("Asset to assign: AnimSequence / BlendSpace / PoseAsset (PoseBlender)"),
+      slotName: z.string().optional().describe("Slot node: slot name (default DefaultSlot)."),
       posX: z.number().optional().describe("X position in graph"),
       posY: z.number().optional().describe("Y position in graph"),
     },
-    async ({ blueprint, graph, nodeType, animationAsset, posX, posY }) => {
+    async ({ blueprint, graph, nodeType, animationAsset, slotName, properties, posX, posY }) => {
       const err = await ensureUE();
       if (err) return { content: [{ type: "text" as const, text: err }] };
 
       const body: Record<string, any> = { blueprint, nodeType };
+      if (slotName) body.slotName = slotName;
+      if (properties) body.properties = properties;
       if (graph) body.graph = graph;
       if (animationAsset) body.animationAsset = animationAsset;
       if (posX !== undefined) body.posX = posX;
@@ -230,6 +286,11 @@ export function registerAnimationTools(server: McpServer): void {
       lines.push(`Added ${data.nodeType || nodeType} node to ${data.graph || graph || "AnimGraph"}`);
       lines.push(`Node ID: ${data.nodeId}`);
       if (data.stateMachineGraph) lines.push(`State machine sub-graph: ${data.stateMachineGraph}`);
+      if (data.slotName) lines.push(`Slot: ${data.slotName}${data.slotRegistered ? " (registered on the skeleton)" : ""}`);
+      if (data.properties) lines.push(`Properties (read back): ${Object.entries(data.properties).map(([k, v]) => `${k} = ${v}`).join("; ")}`);
+      const synced = await syncPins(blueprint, data.nodeId, data.properties, data.pins);
+      if (synced.length) lines.push(`Exposed pins set to match: ${synced.join("; ")}`);
+      if (data.pins) lines.push(`Pins: ${data.pins.map((p: any) => `${p.name} (${p.dir}, ${p.type})`).join(", ")}`);
       if (data.saved !== undefined) lines.push(`Saved: ${data.saved}`);
 
       if (nodeType === "StateMachine") {
@@ -238,6 +299,53 @@ export function registerAnimationTools(server: McpServer): void {
         lines.push(`  2. Use add_anim_transition to connect states`);
       }
 
+      return { content: [{ type: "text" as const, text: lines.join("\n") }] };
+    }
+  );
+
+  // ---------------------------------------------------------------------------
+  // anim_node_set
+  // ---------------------------------------------------------------------------
+
+  // CLAUDE-NOTE (2026-10-22): generic property writes on an existing AnimGraph node (C++ /api/set-anim-node-properties):
+  // dotted paths into the node (Node.IKBone.BoneName, Node.Alpha, Node.LayerSetup...), UE text values, each read back
+  // after import, then the ABP is recompiled (compile errors -> isError).
+  server.tool(
+    "anim_node_set",
+    "Set properties on an existing Anim Blueprint graph node by its node ID (from add_anim_node / get_blueprint_graph): " +
+      "dotted paths into the node with UE text values, e.g. {'Node.IKBone.BoneName': 'hand_r', 'Node.bAllowStretching': true, " +
+      "'Node.LayerSetup': '((BranchFilters=((BoneName=\"spine_01\",BlendDepth=0))))'}. Each value is read back; the ABP is recompiled.",
+    {
+      blueprint: z.string(),
+      nodeId: z.string(),
+      properties: z.record(z.string(), z.union([z.string(), z.number(), z.boolean()])),
+    },
+    async ({ blueprint, nodeId, properties }) => {
+      const err = await ensureUE();
+      if (err) return { content: [{ type: "text" as const, text: err }] };
+      const data = await uePost("/api/set-anim-node-properties", { blueprint, nodeId, properties });
+      if (data.error && !data.properties) return { content: [{ type: "text" as const, text: `Error: ${data.error}` }], isError: true };
+      const lines = [`${data.nodeClass}: ${Object.entries(data.properties ?? {}).map(([k, v]) => `${k} = ${v}`).join("; ")}`];
+      // CLAUDE-NOTE (2026-10-22, live): CCDIK indexes RotationLimitPerJoints per chain joint; with the bones set by
+      // property path the array stayed EMPTY (the details panel normally sizes it) and the first evaluation at alpha > 0
+      // crashed the editor (AnimationCore: index 1 into an array of size 0). Size it to the chain here.
+      if (data.nodeClass === "AnimGraphNode_CCDIK") {
+        const tip = properties["Node.TipBone.BoneName"], root = properties["Node.RootBone.BoneName"];
+        if ((tip === undefined) !== (root === undefined))
+          return { content: [{ type: "text" as const, text: "CCDIK: set Node.TipBone.BoneName and Node.RootBone.BoneName together (the per-joint limits are sized from the chain)" }], isError: true };
+        if (tip !== undefined) {
+          const c = await runPose("chain_len(P['b'], P['r'], P['t'])", { b: blueprint, r: String(root), t: String(tip) }, ["ue_posing.py", "ue_anim.py"]);
+          if (!c.ok) return { content: [{ type: "text" as const, text: `CCDIK chain: ${c.error}` }], isError: true };
+          const lim = await uePost("/api/set-anim-node-properties", { blueprint, nodeId, properties: { "Node.RotationLimitPerJoints": `(${Array(c.n as number).fill("30.000000").join(",")})` } });
+          if (lim.error && !lim.properties) return { content: [{ type: "text" as const, text: `CCDIK limits: ${lim.error}` }], isError: true };
+          data.properties = { ...data.properties, ...lim.properties };
+          lines.push(`CCDIK per-joint rotation limits sized to the ${c.n}-bone chain: ${JSON.stringify(lim.properties)}`);
+        }
+      }
+      const synced = await syncPins(blueprint, nodeId, data.properties, data.pins);
+      if (synced.length) lines.push(`Exposed pins set to match: ${synced.join("; ")}`);
+      if (data.pins) lines.push(`Pins: ${data.pins.map((p: any) => p.name).join(", ")}`);
+      lines.push(`Saved: ${data.saved}`);
       return { content: [{ type: "text" as const, text: lines.join("\n") }] };
     }
   );
@@ -310,81 +418,9 @@ export function registerAnimationTools(server: McpServer): void {
     }
   );
 
-  // ---------------------------------------------------------------------------
-  // create_blend_space
-  // ---------------------------------------------------------------------------
-
-  server.tool(
-    "create_blend_space",
-    "Create a new 2D Blend Space asset with a target skeleton.",
-    {
-      name: z.string().describe("Blend Space name (e.g. 'BS_Locomotion')"),
-      packagePath: z.string().default("/Game").describe("Package path (e.g. '/Game/Animations')"),
-      skeleton: z.string().describe("Skeleton asset name or path. Use '__create_test_skeleton__' for testing."),
-    },
-    async ({ name, packagePath, skeleton }) => {
-      const err = await ensureUE();
-      if (err) return { content: [{ type: "text" as const, text: err }] };
-
-      const data = await uePost("/api/create-blend-space", { name, packagePath, skeleton });
-      if (data.error) return { content: [{ type: "text" as const, text: `Error: ${data.error}` }] };
-
-      const lines: string[] = [];
-      lines.push(`Created Blend Space: ${data.assetPath || `${packagePath}/${name}`}`);
-      lines.push(`Skeleton: ${data.skeleton || skeleton}`);
-      if (data.saved !== undefined) lines.push(`Saved: ${data.saved}`);
-
-      lines.push(`\nNext steps:`);
-      lines.push(`  1. Use set_blend_space_samples to add animation samples at X/Y coordinates`);
-      lines.push(`  2. Use set_state_blend_space to wire it into an anim state`);
-
-      return { content: [{ type: "text" as const, text: lines.join("\n") }] };
-    }
-  );
-
-  // ---------------------------------------------------------------------------
-  // set_blend_space_samples
-  // ---------------------------------------------------------------------------
-
-  server.tool(
-    "set_blend_space_samples",
-    "Add animation samples to a 2D Blend Space at specific X/Y coordinates. Replaces all existing samples.",
-    {
-      blendSpace: z.string().describe("Blend Space asset name or path"),
-      axisXName: z.string().optional().describe("Display name for the X axis"),
-      axisXMin: z.number().optional().describe("Minimum value for X axis"),
-      axisXMax: z.number().optional().describe("Maximum value for X axis"),
-      axisYName: z.string().optional().describe("Display name for the Y axis"),
-      axisYMin: z.number().optional().describe("Minimum value for Y axis"),
-      axisYMax: z.number().optional().describe("Maximum value for Y axis"),
-      samples: z.array(z.object({
-        animationAsset: z.string().describe("Animation sequence asset name or path"),
-        x: z.number().describe("X coordinate in blend space"),
-        y: z.number().describe("Y coordinate in blend space"),
-      })).describe("Array of animation samples with X/Y positions"),
-    },
-    async ({ blendSpace, axisXName, axisXMin, axisXMax, axisYName, axisYMin, axisYMax, samples }) => {
-      const err = await ensureUE();
-      if (err) return { content: [{ type: "text" as const, text: err }] };
-
-      const body: Record<string, any> = { blendSpace, samples };
-      if (axisXName !== undefined) body.axisXName = axisXName;
-      if (axisXMin !== undefined) body.axisXMin = axisXMin;
-      if (axisXMax !== undefined) body.axisXMax = axisXMax;
-      if (axisYName !== undefined) body.axisYName = axisYName;
-      if (axisYMin !== undefined) body.axisYMin = axisYMin;
-      if (axisYMax !== undefined) body.axisYMax = axisYMax;
-
-      const data = await uePost("/api/set-blend-space-samples", body);
-      if (data.error) return { content: [{ type: "text" as const, text: `Error: ${data.error}` }] };
-
-      const lines: string[] = [];
-      lines.push(`Set ${data.samplesSet ?? samples.length} samples on ${data.blendSpace || blendSpace}`);
-      if (data.saved !== undefined) lines.push(`Saved: ${data.saved}`);
-
-      return { content: [{ type: "text" as const, text: lines.join("\n") }] };
-    }
-  );
+  // CLAUDE-NOTE (2026-10-21): create_blend_space / set_blend_space_samples moved to anim-guard.ts (Python: 1D/2D,
+  // merge, validated samples, resample + evaluation check) - the C++ endpoints wiped samples and skipped unresolved
+  // animations silently (MCP audit #6).
 
   // ---------------------------------------------------------------------------
   // set_state_blend_space

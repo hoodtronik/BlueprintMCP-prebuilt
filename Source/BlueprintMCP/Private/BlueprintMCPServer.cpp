@@ -672,6 +672,10 @@ bool FBlueprintMCPServer::Start(int32 InPort, bool bEditorMode)
 		QueuedHandler(TEXT("skeleton")));
 	Router->BindRoute(FHttpPath(TEXT("/api/add-skeleton-socket")), EHttpServerRequestVerbs::VERB_POST,
 		QueuedHandler(TEXT("addSkeletonSocket")));
+	Router->BindRoute(FHttpPath(TEXT("/api/montage-read")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("montageRead")));
+	Router->BindRoute(FHttpPath(TEXT("/api/montage-edit")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("montageEdit")));
 	Router->BindRoute(FHttpPath(TEXT("/api/remove-skeleton-socket")), EHttpServerRequestVerbs::VERB_POST,
 		QueuedHandler(TEXT("removeSkeletonSocket")));
 	Router->BindRoute(FHttpPath(TEXT("/api/copy-skeleton-sockets")), EHttpServerRequestVerbs::VERB_POST,
@@ -880,6 +884,8 @@ bool FBlueprintMCPServer::Start(int32 InPort, bool bEditorMode)
 		QueuedHandler(TEXT("addAnimTransition")));
 	Router->BindRoute(FHttpPath(TEXT("/api/set-transition-rule")), EHttpServerRequestVerbs::VERB_POST,
 		QueuedHandler(TEXT("setTransitionRule")));
+	Router->BindRoute(FHttpPath(TEXT("/api/set-anim-node-properties")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("setAnimNodeProperties")));
 	Router->BindRoute(FHttpPath(TEXT("/api/add-anim-node")), EHttpServerRequestVerbs::VERB_POST,
 		QueuedHandler(TEXT("addAnimNode")));
 	Router->BindRoute(FHttpPath(TEXT("/api/add-state-machine")), EHttpServerRequestVerbs::VERB_POST,
@@ -904,6 +910,10 @@ bool FBlueprintMCPServer::Start(int32 InPort, bool bEditorMode)
 		QueuedHandler(TEXT("setMirrorTableRows")));
 	Router->BindRoute(FHttpPath(TEXT("/api/remove-mirror-table-rows")), EHttpServerRequestVerbs::VERB_POST,
 		QueuedHandler(TEXT("removeMirrorTableRows")));
+	Router->BindRoute(FHttpPath(TEXT("/api/create-mirror-table")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("createMirrorTable")));
+	Router->BindRoute(FHttpPath(TEXT("/api/set-blend-profile")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("setBlendProfile")));
 
 	// Groom Binding asset tools
 	Router->BindRoute(FHttpPath(TEXT("/api/list-groom-bindings")), EHttpServerRequestVerbs::VERB_GET,
@@ -996,6 +1006,12 @@ bool FBlueprintMCPServer::Start(int32 InPort, bool bEditorMode)
 		QueuedHandler(TEXT("clearOutputLog")));
 	Router->BindRoute(FHttpPath(TEXT("/api/clear-selection")), EHttpServerRequestVerbs::VERB_POST,
 		QueuedHandler(TEXT("clearSelection")));
+	Router->BindRoute(FHttpPath(TEXT("/api/ui-find")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("uiFind")));
+	Router->BindRoute(FHttpPath(TEXT("/api/ui-click")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("uiClick")));
+	Router->BindRoute(FHttpPath(TEXT("/api/ui-set-text")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("uiSetText")));
 	Router->BindRoute(FHttpPath(TEXT("/api/create-curve-table")), EHttpServerRequestVerbs::VERB_POST,
 		QueuedHandler(TEXT("createCurveTable")));
 	Router->BindRoute(FHttpPath(TEXT("/api/create-data-asset")), EHttpServerRequestVerbs::VERB_POST,
@@ -1470,13 +1486,17 @@ void FBlueprintMCPServer::RegisterHandlers()
 		TEXT("addAnimTransition"),
 		TEXT("setTransitionRule"),
 		TEXT("addAnimNode"),
+		TEXT("setAnimNodeProperties"),
 		TEXT("addStateMachine"),
 		TEXT("setStateAnimation"),
 		TEXT("setMirrorTableRows"),
 		TEXT("removeMirrorTableRows"),
+		TEXT("createMirrorTable"),
+		TEXT("setBlendProfile"),
 		TEXT("duplicateGroomBinding"),
 		TEXT("setGroomBindingTargetMesh"),
 		TEXT("addSkeletonSocket"),
+		TEXT("montageEdit"),
 		TEXT("removeSkeletonSocket"),
 		TEXT("copySkeletonSockets"),
 		TEXT("rebuildGroomBindings"),
@@ -1563,6 +1583,8 @@ void FBlueprintMCPServer::RegisterHandlers()
 	HandlerMap.Add(TEXT("searchByType"),      [this](const TMap<FString, FString>& P, const FString&) { return HandleSearchByType(P); });
 	HandlerMap.Add(TEXT("skeleton"),          [this](const TMap<FString, FString>& P, const FString&) { return HandleGetSkeleton(P); });
 	HandlerMap.Add(TEXT("addSkeletonSocket"),    [this](const TMap<FString, FString>&, const FString& B) { return HandleAddSkeletonSocket(B); });
+	HandlerMap.Add(TEXT("montageRead"),          [this](const TMap<FString, FString>&, const FString& B) { return HandleMontageRead(B); });
+	HandlerMap.Add(TEXT("montageEdit"),          [this](const TMap<FString, FString>&, const FString& B) { return HandleMontageEdit(B); });
 	HandlerMap.Add(TEXT("removeSkeletonSocket"), [this](const TMap<FString, FString>&, const FString& B) { return HandleRemoveSkeletonSocket(B); });
 	HandlerMap.Add(TEXT("copySkeletonSockets"),  [this](const TMap<FString, FString>&, const FString& B) { return HandleCopySkeletonSockets(B); });
 	HandlerMap.Add(TEXT("rebuildGroomBindings"), [this](const TMap<FString, FString>&, const FString& B) { return HandleRebuildGroomBindings(B); });
@@ -1661,10 +1683,13 @@ void FBlueprintMCPServer::RegisterHandlers()
 	HandlerMap.Add(TEXT("addAnimTransition"),       [this](const TMap<FString, FString>&, const FString& B) { return HandleAddAnimTransition(B); });
 	HandlerMap.Add(TEXT("setTransitionRule"),       [this](const TMap<FString, FString>&, const FString& B) { return HandleSetTransitionRule(B); });
 	HandlerMap.Add(TEXT("addAnimNode"),             [this](const TMap<FString, FString>&, const FString& B) { return HandleAddAnimNode(B); });
+	HandlerMap.Add(TEXT("setAnimNodeProperties"),   [this](const TMap<FString, FString>&, const FString& B) { return HandleSetAnimNodeProperties(B); });
 	HandlerMap.Add(TEXT("addStateMachine"),         [this](const TMap<FString, FString>&, const FString& B) { return HandleAddStateMachine(B); });
 	HandlerMap.Add(TEXT("setStateAnimation"),       [this](const TMap<FString, FString>&, const FString& B) { return HandleSetStateAnimation(B); });
 	HandlerMap.Add(TEXT("listMirrorTableRows"),     [this](const TMap<FString, FString>&, const FString& B) { return HandleListMirrorTableRows(B); });
 	HandlerMap.Add(TEXT("setMirrorTableRows"),      [this](const TMap<FString, FString>&, const FString& B) { return HandleSetMirrorTableRows(B); });
+	HandlerMap.Add(TEXT("createMirrorTable"),       [this](const TMap<FString, FString>&, const FString& B) { return HandleCreateMirrorTable(B); });
+	HandlerMap.Add(TEXT("setBlendProfile"),         [this](const TMap<FString, FString>&, const FString& B) { return HandleSetBlendProfile(B); });
 	HandlerMap.Add(TEXT("removeMirrorTableRows"),   [this](const TMap<FString, FString>&, const FString& B) { return HandleRemoveMirrorTableRows(B); });
 	HandlerMap.Add(TEXT("listAnimSlots"),           [this](const TMap<FString, FString>&, const FString& B) { return HandleListAnimSlots(B); });
 	HandlerMap.Add(TEXT("listSyncGroups"),          [this](const TMap<FString, FString>&, const FString& B) { return HandleListSyncGroups(B); });
@@ -1718,6 +1743,9 @@ void FBlueprintMCPServer::RegisterHandlers()
 	HandlerMap.Add(TEXT("bindWidgetEvent"), [this](const TMap<FString, FString>&, const FString& B) { return HandleBindWidgetEvent(B); });
 	HandlerMap.Add(TEXT("clearOutputLog"), [this](const TMap<FString, FString>&, const FString& B) { return HandleClearOutputLog(B); });
 	HandlerMap.Add(TEXT("clearSelection"), [this](const TMap<FString, FString>&, const FString& B) { return HandleClearSelection(B); });
+	HandlerMap.Add(TEXT("uiFind"), [this](const TMap<FString, FString>&, const FString& B) { return HandleUIFind(B); });
+	HandlerMap.Add(TEXT("uiClick"), [this](const TMap<FString, FString>&, const FString& B) { return HandleUIClick(B); });
+	HandlerMap.Add(TEXT("uiSetText"), [this](const TMap<FString, FString>&, const FString& B) { return HandleUISetText(B); });
 	HandlerMap.Add(TEXT("createCurveTable"), [this](const TMap<FString, FString>&, const FString& B) { return HandleCreateCurveTable(B); });
 	HandlerMap.Add(TEXT("createDataAsset"), [this](const TMap<FString, FString>&, const FString& B) { return HandleCreateDataAsset(B); });
 	HandlerMap.Add(TEXT("createDataTable"), [this](const TMap<FString, FString>&, const FString& B) { return HandleCreateDataTable(B); });

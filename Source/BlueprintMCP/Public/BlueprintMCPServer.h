@@ -341,6 +341,8 @@ private:
 	FString HandleAddSkeletonSocket(const FString& Body);
 	FString HandleRemoveSkeletonSocket(const FString& Body);
 	FString HandleCopySkeletonSockets(const FString& Body);
+	FString HandleMontageRead(const FString& Body);
+	FString HandleMontageEdit(const FString& Body);
 
 	// ----- Groom binding rebuild -----
 	FString HandleRebuildGroomBindings(const FString& Body);
@@ -444,11 +446,14 @@ private:
 	FString HandleAddAnimTransition(const FString& Body);
 	FString HandleSetTransitionRule(const FString& Body);
 	FString HandleAddAnimNode(const FString& Body);
+	FString HandleSetAnimNodeProperties(const FString& Body);
 	FString HandleAddStateMachine(const FString& Body);
 	FString HandleSetStateAnimation(const FString& Body);
 	FString HandleListMirrorTableRows(const FString& Body);
 	FString HandleSetMirrorTableRows(const FString& Body);
 	FString HandleRemoveMirrorTableRows(const FString& Body);
+	FString HandleCreateMirrorTable(const FString& Body);
+	FString HandleSetBlendProfile(const FString& Body);
 	FString HandleListAnimSlots(const FString& Body);
 	FString HandleListSyncGroups(const FString& Body);
 	FString HandleCreateBlendSpace(const FString& Body);
@@ -486,6 +491,11 @@ private:
 	FString HandleGetEditorSelection(const FString& Body);
 	FString HandleSetEditorSelection(const FString& Body);
 	FString HandleClearSelection(const FString& Body);
+
+	// ----- Editor UI (Slate) -----
+	FString HandleUIFind(const FString& Body);
+	FString HandleUIClick(const FString& Body);
+	FString HandleUISetText(const FString& Body);
 
 	// ----- PIE control + runtime queries -----
 	FString HandleStartPIE(const FString& Body);

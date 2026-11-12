@@ -7,7 +7,7 @@ device), so they cannot run in CI and must be invoked deliberately.
 ## `vision-e2e.mjs`
 
 End-to-end check of `vision_mode` through a **real MCP client over stdio**, driving the compiled
-`dist/index.js` exactly as Claude Code would.
+`dist/index.js` exactly as an MCP client would.
 
 This exists because the auto-attach wrapper lives in `index.ts` and wraps `server.tool` at
 registration time — it only exists inside a live server process, so no unit test can reach it. It
@@ -30,3 +30,6 @@ at a scratch project rather than anything precious. Adjust `PROJECT_DIR` at the 
 Expected: all checks pass. A failure on "mutating tool -> image auto-attached" means the wrapper
 is not firing; a failure on "repeat with no visual change -> suppressed" means digest suppression
 has regressed.
+
+`py-call.mjs` runs ONE function from `Tools/python/*.py` against the live editor through the same bridge the tools
+use (probe helper): `node Tools/test/manual/py-call.mjs "prop_state(P['s'],'Cup','Manny','hand_r',side='r')" '{"s":"/Game/X/SEQ"}' ue_posing.py,ue_props.py`
