@@ -193,6 +193,40 @@ private:
 	};
 
 	TQueue<TSharedPtr<FPendingRequest>> RequestQueue;
+
+	// ----- Background tasks -----
+	// CLAUDE-NOTE (2026-08-26): any queued endpoint accepts ?async=1 — the HTTP response returns a
+	// taskId immediately and the actual work runs on a LATER ProcessOneRequest() tick with no client
+	// socket held open. Motivation: save_all outlived the MCP client's 120s timeout, and a modal
+	// dialog raised mid-operation froze the request loop while the client held a dead connection
+	// (docs/ROADMAP-server-hardening.md item 2). /api/task-status is answered ON THE HTTP THREAD so
+	// progress stays queryable even while the game thread is blocked inside a task — that is the
+	// entire point; do not convert it to a queued handler.
+	enum class EBackgroundTaskState : uint8 { Pending, Running, Done };
+	struct FBackgroundTask
+	{
+		FString Id;
+		FString Endpoint;
+		TMap<FString, FString> QueryParams;
+		FString Body;
+		FString ResultJson;
+		EBackgroundTaskState State = EBackgroundTaskState::Pending;
+		FDateTime CreatedAt;
+		FDateTime StartedAt;
+		FDateTime EndedAt;
+	};
+	TMap<FString, TSharedPtr<FBackgroundTask>> Tasks; // guarded by TasksLock
+	TArray<FString> TaskIdOrder;                      // creation order for eviction; guarded by TasksLock
+	TQueue<FString> PendingTaskIds;                   // game thread only
+	int32 TaskCounter = 0;                            // game thread only
+	mutable FCriticalSection TasksLock;
+	static constexpr int32 MaxRetainedTasks = 100;
+
+	/** Invoke a HandlerMap endpoint with the usual mutation-transaction wrapping. Game thread only. */
+	FString ExecuteEndpoint(const FString& Endpoint, const TMap<FString, FString>& QueryParams, const FString& Body);
+	/** Thread-safe status read for /api/task-status (called from the HTTP thread). */
+	FString HandleTaskStatus(const TMap<FString, FString>& Params);
+
 	TArray<FAssetData> AllBlueprintAssets;
 	TArray<FAssetData> AllMapAssets;
 	TArray<FAssetData> AllMaterialAssets;
@@ -220,6 +254,15 @@ private:
 	FString HandleDuplicateNodes(const FString& Body);
 	FString HandleAddNode(const FString& Body);
 	FString HandleBuildGraph(const FString& Body);
+	FString HandleGetGraphSpec(const TMap<FString, FString>& Params);
+	FString HandleApplyGraphSpec(const FString& Body);
+	FString HandleGetWidgetSpec(const TMap<FString, FString>& Params);
+	FString HandleApplyWidgetSpec(const FString& Body);
+	FString HandleWriteWidgetAnimation(const FString& Body);
+	FString HandleWidgetPreview(const FString& Body);
+	FString HandleMetaSoundNodes(const TMap<FString, FString>& Params);
+	FString HandleGetMetaSoundSpec(const TMap<FString, FString>& Params);
+	FString HandleRenderSound(const FString& Body);
 	FString HandleRenameAsset(const FString& Body);
 
 	// ----- Validation (read-only, no save) -----
@@ -307,6 +350,8 @@ private:
 	FString HandleAddSkeletonSocket(const FString& Body);
 	FString HandleRemoveSkeletonSocket(const FString& Body);
 	FString HandleCopySkeletonSockets(const FString& Body);
+	FString HandleMontageRead(const FString& Body);
+	FString HandleMontageEdit(const FString& Body);
 
 	// ----- Groom binding rebuild -----
 	FString HandleRebuildGroomBindings(const FString& Body);
@@ -410,11 +455,14 @@ private:
 	FString HandleAddAnimTransition(const FString& Body);
 	FString HandleSetTransitionRule(const FString& Body);
 	FString HandleAddAnimNode(const FString& Body);
+	FString HandleSetAnimNodeProperties(const FString& Body);
 	FString HandleAddStateMachine(const FString& Body);
 	FString HandleSetStateAnimation(const FString& Body);
 	FString HandleListMirrorTableRows(const FString& Body);
 	FString HandleSetMirrorTableRows(const FString& Body);
 	FString HandleRemoveMirrorTableRows(const FString& Body);
+	FString HandleCreateMirrorTable(const FString& Body);
+	FString HandleSetBlendProfile(const FString& Body);
 	FString HandleListAnimSlots(const FString& Body);
 	FString HandleListSyncGroups(const FString& Body);
 	FString HandleCreateBlendSpace(const FString& Body);
@@ -452,6 +500,11 @@ private:
 	FString HandleGetEditorSelection(const FString& Body);
 	FString HandleSetEditorSelection(const FString& Body);
 	FString HandleClearSelection(const FString& Body);
+
+	// ----- Editor UI (Slate) -----
+	FString HandleUIFind(const FString& Body);
+	FString HandleUIClick(const FString& Body);
+	FString HandleUISetText(const FString& Body);
 
 	// ----- PIE control + runtime queries -----
 	FString HandleStartPIE(const FString& Body);
@@ -523,6 +576,9 @@ private:
 	// ----- Console variables -----
 	FString HandleGetCVar(const FString& Body);
 	FString HandleSetCVar(const FString& Body);
+	// Landscape heightmap import/export through edit layers (BlueprintMCPHandlers_Landscape.cpp)
+	FString HandleLandscapeImportHeightmap(const FString& Body);
+	FString HandleLandscapeExportHeightmap(const FString& Body);
 	FString HandleListCVars(const FString& Body);
 
 	// ----- Sublevels -----
@@ -549,6 +605,9 @@ private:
 	FAssetData* FindMapAsset(const FString& NameOrPath);
 	UBlueprint* LoadBlueprintByName(const FString& NameOrPath, FString& OutError);
 	UWidgetBlueprint* LoadWidgetBlueprintByName(const FString& NameOrPath, FString& OutError);
+	/** Run Edit in one transaction, compile, and keep + save it only if nothing went wrong; else undo it and prove it. */
+	void GuardedWidgetEdit(UWidgetBlueprint* BP, const FString& Title, bool bDryRun,
+		TFunctionRef<void(TArray<TSharedPtr<FJsonValue>>& OutProblems)> Edit, const TSharedRef<FJsonObject>& Result);
 	UEdGraphNode* FindNodeByGuid(UBlueprint* BP, const FString& GuidString, UEdGraph** OutGraph = nullptr);
 	TSharedPtr<FJsonObject> ParseBodyJson(const FString& Body);
 	FString MakeErrorJson(const FString& Message);

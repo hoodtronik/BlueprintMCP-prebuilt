@@ -242,11 +242,11 @@ bool FBlueprintMCPServer::LoadSnapshotFromDisk(const FString& SnapshotId, FGraph
 				}
 			}
 
-			// CLAUDE-NOTE: UE 5.8 re-keyed FJsonObject::Values from FString to UE::FSharedString
-			// (see UE_JSONOBJECT_LEGACY_STRING_KEYS in Dom/JsonObject.h). FSharedString does not
-			// implicitly convert to FString, so the key needs an explicit rebuild here. Going via
-			// operator* rather than .ToView() is deliberate — both FString and FSharedString
-			// define operator*, so this one line compiles unchanged on 5.6 and 5.8.
+			// CLAUDE-NOTE: FJsonObject::Values keys are FString on 5.6 but UE::FSharedString from
+			// 5.8. FSharedString converts implicitly in single-argument contexts (SetField), which
+			// is why the sibling loop in BuildGraph still compiles, but TMap::Add(K&&, V&&) fails
+			// overload resolution outright (error C2665). FString(*Key) rebuilds through TCHAR*,
+			// which is valid on BOTH engines, so no version gate is needed here.
 			OutSnapshot.Graphs.Add(FString(*GraphPair.Key), GraphData);
 		}
 	}

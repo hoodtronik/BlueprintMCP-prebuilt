@@ -181,7 +181,22 @@ UBlueprint* FBlueprintMCPServer::LoadBlueprintByName(const FString& NameOrPath, 
 		UWorld* World = Cast<UWorld>(MapAsset->GetAsset());
 		if (World && World->PersistentLevel)
 		{
-			ULevelScriptBlueprint* LevelBP = World->PersistentLevel->GetLevelScriptBlueprint(true);
+			ULevelScriptBlueprint* LevelBP = World->PersistentLevel->GetLevelScriptBlueprint(/*bDontCreate=*/true);
+			if (!LevelBP)
+			{
+				// CLAUDE-NOTE: a map that has never had its Level Blueprint opened has no
+				// ULevelScriptBlueprint object at all, and every level-blueprint tool then failed
+				// with "could not be retrieved". Creating it on demand is what the editor's own
+				// "Open Level Blueprint" command does, so do the same here (an empty level script
+				// is harmless and lets tools expose RenderStream parameters on fresh maps).
+				LevelBP = World->PersistentLevel->GetLevelScriptBlueprint(/*bDontCreate=*/false);
+				if (LevelBP)
+				{
+					UE_LOG(LogTemp, Display, TEXT("BlueprintMCP: Created level blueprint for map '%s' (it had none)"),
+						*NameOrPath);
+					World->PersistentLevel->MarkPackageDirty();
+				}
+			}
 			if (LevelBP)
 			{
 				UE_LOG(LogTemp, Display, TEXT("BlueprintMCP: Loaded level blueprint from map '%s'"),
@@ -307,6 +322,11 @@ static void CompileBlueprintInner(UBlueprint* BP, EBlueprintCompileOptions Opts)
 	FKismetEditorUtilities::CompileBlueprint(BP, Opts, nullptr);
 }
 
+static void CompileBlueprintLogInner(UBlueprint* BP, EBlueprintCompileOptions Opts, FCompilerResultsLog* Log)
+{
+	FKismetEditorUtilities::CompileBlueprint(BP, Opts, Log);
+}
+
 static ESavePackageResult SavePackageInner(
 	UPackage* Package, UObject* Asset, const TCHAR* Filename,
 	FSavePackageArgs* SaveArgs)
@@ -324,6 +344,20 @@ int32 TryCompileBlueprintSEH(UBlueprint* BP, EBlueprintCompileOptions Opts)
 	__try
 	{
 		CompileBlueprintInner(BP, Opts);
+		return 0;
+	}
+	__except (1)
+	{
+		return -1;
+	}
+}
+
+/** Same guard, with the compiler's own messages (used by write_graph_text). */
+int32 TryCompileBlueprintLogSEH(UBlueprint* BP, EBlueprintCompileOptions Opts, FCompilerResultsLog* Log)
+{
+	__try
+	{
+		CompileBlueprintLogInner(BP, Opts, Log);
 		return 0;
 	}
 	__except (1)
@@ -583,6 +617,18 @@ bool FBlueprintMCPServer::Start(int32 InPort, bool bEditorMode)
 				return true;
 			}));
 
+	// /api/task-status — answered directly on the HTTP thread (thread-safe map read) so background
+	// task progress stays queryable even while the game thread is blocked inside a long operation.
+	Router->BindRoute(FHttpPath(TEXT("/api/task-status")), EHttpServerRequestVerbs::VERB_GET,
+		FHttpRequestHandler::CreateLambda(
+			[this](const FHttpServerRequest& Request, const FHttpResultCallback& OnComplete)
+			{
+				TUniquePtr<FHttpServerResponse> R = FHttpServerResponse::Create(
+					HandleTaskStatus(Request.QueryParams), TEXT("application/json"));
+				OnComplete(MoveTemp(R));
+				return true;
+			}));
+
 	// /api/shutdown — request graceful engine exit (commandlet only)
 	Router->BindRoute(FHttpPath(TEXT("/api/shutdown")), EHttpServerRequestVerbs::VERB_POST,
 		FHttpRequestHandler::CreateLambda(
@@ -645,6 +691,10 @@ bool FBlueprintMCPServer::Start(int32 InPort, bool bEditorMode)
 		QueuedHandler(TEXT("skeleton")));
 	Router->BindRoute(FHttpPath(TEXT("/api/add-skeleton-socket")), EHttpServerRequestVerbs::VERB_POST,
 		QueuedHandler(TEXT("addSkeletonSocket")));
+	Router->BindRoute(FHttpPath(TEXT("/api/montage-read")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("montageRead")));
+	Router->BindRoute(FHttpPath(TEXT("/api/montage-edit")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("montageEdit")));
 	Router->BindRoute(FHttpPath(TEXT("/api/remove-skeleton-socket")), EHttpServerRequestVerbs::VERB_POST,
 		QueuedHandler(TEXT("removeSkeletonSocket")));
 	Router->BindRoute(FHttpPath(TEXT("/api/copy-skeleton-sockets")), EHttpServerRequestVerbs::VERB_POST,
@@ -693,6 +743,24 @@ bool FBlueprintMCPServer::Start(int32 InPort, bool bEditorMode)
 		QueuedHandler(TEXT("addNode")));
 	Router->BindRoute(FHttpPath(TEXT("/api/build-graph")), EHttpServerRequestVerbs::VERB_POST,
 		QueuedHandler(TEXT("buildGraph")));
+	Router->BindRoute(FHttpPath(TEXT("/api/graph-spec")), EHttpServerRequestVerbs::VERB_GET,
+		QueuedHandler(TEXT("graphSpec")));
+	Router->BindRoute(FHttpPath(TEXT("/api/apply-graph-spec")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("applyGraphSpec")));
+	Router->BindRoute(FHttpPath(TEXT("/api/widget-spec")), EHttpServerRequestVerbs::VERB_GET,
+		QueuedHandler(TEXT("widgetSpec")));
+	Router->BindRoute(FHttpPath(TEXT("/api/apply-widget-spec")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("applyWidgetSpec")));
+	Router->BindRoute(FHttpPath(TEXT("/api/write-widget-animation")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("writeWidgetAnimation")));
+	Router->BindRoute(FHttpPath(TEXT("/api/widget-preview")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("widgetPreview")));
+	Router->BindRoute(FHttpPath(TEXT("/api/metasound-nodes")), EHttpServerRequestVerbs::VERB_GET,
+		QueuedHandler(TEXT("metaSoundNodes")));
+	Router->BindRoute(FHttpPath(TEXT("/api/metasound-spec")), EHttpServerRequestVerbs::VERB_GET,
+		QueuedHandler(TEXT("metaSoundSpec")));
+	Router->BindRoute(FHttpPath(TEXT("/api/render-sound")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("renderSound")));
 	Router->BindRoute(FHttpPath(TEXT("/api/rename-asset")), EHttpServerRequestVerbs::VERB_POST,
 		QueuedHandler(TEXT("renameAsset")));
 	Router->BindRoute(FHttpPath(TEXT("/api/reparent-blueprint")), EHttpServerRequestVerbs::VERB_POST,
@@ -853,6 +921,8 @@ bool FBlueprintMCPServer::Start(int32 InPort, bool bEditorMode)
 		QueuedHandler(TEXT("addAnimTransition")));
 	Router->BindRoute(FHttpPath(TEXT("/api/set-transition-rule")), EHttpServerRequestVerbs::VERB_POST,
 		QueuedHandler(TEXT("setTransitionRule")));
+	Router->BindRoute(FHttpPath(TEXT("/api/set-anim-node-properties")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("setAnimNodeProperties")));
 	Router->BindRoute(FHttpPath(TEXT("/api/add-anim-node")), EHttpServerRequestVerbs::VERB_POST,
 		QueuedHandler(TEXT("addAnimNode")));
 	Router->BindRoute(FHttpPath(TEXT("/api/add-state-machine")), EHttpServerRequestVerbs::VERB_POST,
@@ -877,6 +947,10 @@ bool FBlueprintMCPServer::Start(int32 InPort, bool bEditorMode)
 		QueuedHandler(TEXT("setMirrorTableRows")));
 	Router->BindRoute(FHttpPath(TEXT("/api/remove-mirror-table-rows")), EHttpServerRequestVerbs::VERB_POST,
 		QueuedHandler(TEXT("removeMirrorTableRows")));
+	Router->BindRoute(FHttpPath(TEXT("/api/create-mirror-table")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("createMirrorTable")));
+	Router->BindRoute(FHttpPath(TEXT("/api/set-blend-profile")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("setBlendProfile")));
 
 	// Groom Binding asset tools
 	Router->BindRoute(FHttpPath(TEXT("/api/list-groom-bindings")), EHttpServerRequestVerbs::VERB_GET,
@@ -969,6 +1043,12 @@ bool FBlueprintMCPServer::Start(int32 InPort, bool bEditorMode)
 		QueuedHandler(TEXT("clearOutputLog")));
 	Router->BindRoute(FHttpPath(TEXT("/api/clear-selection")), EHttpServerRequestVerbs::VERB_POST,
 		QueuedHandler(TEXT("clearSelection")));
+	Router->BindRoute(FHttpPath(TEXT("/api/ui-find")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("uiFind")));
+	Router->BindRoute(FHttpPath(TEXT("/api/ui-click")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("uiClick")));
+	Router->BindRoute(FHttpPath(TEXT("/api/ui-set-text")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("uiSetText")));
 	Router->BindRoute(FHttpPath(TEXT("/api/create-curve-table")), EHttpServerRequestVerbs::VERB_POST,
 		QueuedHandler(TEXT("createCurveTable")));
 	Router->BindRoute(FHttpPath(TEXT("/api/create-data-asset")), EHttpServerRequestVerbs::VERB_POST,
@@ -1067,6 +1147,10 @@ bool FBlueprintMCPServer::Start(int32 InPort, bool bEditorMode)
 		QueuedHandler(TEXT("setActorVisibility")));
 	Router->BindRoute(FHttpPath(TEXT("/api/set-cvar")), EHttpServerRequestVerbs::VERB_POST,
 		QueuedHandler(TEXT("setCvar")));
+	Router->BindRoute(FHttpPath(TEXT("/api/landscape-import-heightmap")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("landscapeImportHeightmap")));
+	Router->BindRoute(FHttpPath(TEXT("/api/landscape-export-heightmap")), EHttpServerRequestVerbs::VERB_POST,
+		QueuedHandler(TEXT("landscapeExportHeightmap")));
 	Router->BindRoute(FHttpPath(TEXT("/api/set-editor-selection")), EHttpServerRequestVerbs::VERB_POST,
 		QueuedHandler(TEXT("setEditorSelection")));
 	Router->BindRoute(FHttpPath(TEXT("/api/set-game-view")), EHttpServerRequestVerbs::VERB_POST,
@@ -1203,28 +1287,116 @@ void FBlueprintMCPServer::Stop()
 
 bool FBlueprintMCPServer::ProcessOneRequest()
 {
+	bool bDidWork = false;
+
 	TSharedPtr<FPendingRequest> Req;
-	if (!RequestQueue.Dequeue(Req))
+	if (RequestQueue.Dequeue(Req))
 	{
-		return false;
+		bDidWork = true;
+
+		FString Response;
+		const FString* AsyncParam = Req->QueryParams.Find(TEXT("async"));
+		const bool bAsync = AsyncParam && (*AsyncParam == TEXT("1") || *AsyncParam == TEXT("true"));
+
+		if (bAsync && HandlerMap.Contains(Req->Endpoint))
+		{
+			// Detach: answer immediately with a task id; the work runs on a later tick with no
+			// client socket held open. See the CLAUDE-NOTE on the task members in the header.
+			const FString TaskId = FString::Printf(TEXT("task_%d"), ++TaskCounter);
+			TSharedPtr<FBackgroundTask> Task = MakeShared<FBackgroundTask>();
+			Task->Id = TaskId;
+			Task->Endpoint = Req->Endpoint;
+			Task->QueryParams = Req->QueryParams;
+			Task->Body = Req->Body;
+			Task->CreatedAt = FDateTime::UtcNow();
+			{
+				FScopeLock Lock(&TasksLock);
+				Tasks.Add(TaskId, Task);
+				TaskIdOrder.Add(TaskId);
+				// Evict oldest COMPLETED tasks past the cap; never evict pending/running ones.
+				for (int32 i = 0; i < TaskIdOrder.Num() && Tasks.Num() > MaxRetainedTasks; )
+				{
+					TSharedPtr<FBackgroundTask>* Old = Tasks.Find(TaskIdOrder[i]);
+					if (Old && (*Old)->State == EBackgroundTaskState::Done)
+					{
+						Tasks.Remove(TaskIdOrder[i]);
+						TaskIdOrder.RemoveAt(i);
+					}
+					else
+					{
+						++i;
+					}
+				}
+			}
+			PendingTaskIds.Enqueue(TaskId);
+
+			TSharedRef<FJsonObject> J = MakeShared<FJsonObject>();
+			J->SetBoolField(TEXT("success"), true);
+			J->SetStringField(TEXT("taskId"), TaskId);
+			J->SetStringField(TEXT("state"), TEXT("pending"));
+			J->SetStringField(TEXT("endpoint"), Req->Endpoint);
+			J->SetStringField(TEXT("note"), TEXT("Running in background. Poll /api/task-status?id=<taskId> for the result."));
+			Response = JsonToString(J);
+		}
+		else
+		{
+			Response = ExecuteEndpoint(Req->Endpoint, Req->QueryParams, Req->Body);
+		}
+
+		// Send the response back via the HTTP callback (non-blocking)
+		TUniquePtr<FHttpServerResponse> HttpResp = FHttpServerResponse::Create(
+			Response, TEXT("application/json"));
+		Req->OnComplete(MoveTemp(HttpResp));
 	}
 
+	// Run at most ONE pending background task per tick, after the HTTP response above so no
+	// client ever waits on task work.
+	FString TaskId;
+	if (PendingTaskIds.Dequeue(TaskId))
+	{
+		TSharedPtr<FBackgroundTask> Task;
+		{
+			FScopeLock Lock(&TasksLock);
+			if (TSharedPtr<FBackgroundTask>* Found = Tasks.Find(TaskId))
+			{
+				Task = *Found;
+				Task->State = EBackgroundTaskState::Running;
+				Task->StartedAt = FDateTime::UtcNow();
+			}
+		}
+		if (Task.IsValid())
+		{
+			bDidWork = true;
+			// Executed OUTSIDE the lock — this can block for a long time (that's why it's a task).
+			const FString Result = ExecuteEndpoint(Task->Endpoint, Task->QueryParams, Task->Body);
+			FScopeLock Lock(&TasksLock);
+			Task->ResultJson = Result;
+			Task->State = EBackgroundTaskState::Done;
+			Task->EndedAt = FDateTime::UtcNow();
+		}
+	}
+
+	return bDidWork;
+}
+
+FString FBlueprintMCPServer::ExecuteEndpoint(const FString& Endpoint, const TMap<FString, FString>& QueryParams, const FString& Body)
+{
 	FString Response;
-	if (FRequestHandler* Handler = HandlerMap.Find(Req->Endpoint))
+	if (FRequestHandler* Handler = HandlerMap.Find(Endpoint))
 	{
 		// Wrap mutation endpoints in an undo transaction so users can Ctrl+Z.
 		// CLAUDE-NOTE: widget mutations are excluded — recompiling a Widget Blueprint creates
 		// REINST_ objects whose WidgetTree refs in the transaction buffer keep the old World
 		// alive, giving a fatal "World Leak" crash. Widget tools use snapshot/restore instead.
-		const bool bIsMutation = MutationEndpoints.Contains(Req->Endpoint);
-		const bool bIsWidgetMutation = WidgetMutationEndpoints.Contains(Req->Endpoint);
+		const bool bIsMutation = MutationEndpoints.Contains(Endpoint);
+		const bool bIsWidgetMutation = WidgetMutationEndpoints.Contains(Endpoint);
 		const bool bUseTransaction = bIsMutation && !bIsWidgetMutation && GEditor != nullptr;
 		if (bUseTransaction)
 		{
-			GEditor->BeginTransaction(FText::FromString(FString::Printf(TEXT("BlueprintMCP: %s"), *Req->Endpoint)));
+			GEditor->BeginTransaction(FText::FromString(FString::Printf(TEXT("BlueprintMCP: %s"), *Endpoint)));
 		}
 
-		Response = (*Handler)(Req->QueryParams, Req->Body);
+		Response = (*Handler)(QueryParams, Body);
 
 		// CLAUDE-NOTE: must mirror bUseTransaction exactly — gating End on bIsMutation alone would
 		// call EndTransaction without a matching BeginTransaction for widget mutations.
@@ -1235,21 +1407,71 @@ bool FBlueprintMCPServer::ProcessOneRequest()
 	}
 	else
 	{
-		Response = MakeErrorJson(FString::Printf(TEXT("Unknown endpoint: %s"), *Req->Endpoint));
+		Response = MakeErrorJson(FString::Printf(TEXT("Unknown endpoint: %s"), *Endpoint));
+	}
+	return Response;
+}
+
+FString FBlueprintMCPServer::HandleTaskStatus(const TMap<FString, FString>& Params)
+{
+	const FString* Id = Params.Find(TEXT("id"));
+	if (!Id || Id->IsEmpty())
+	{
+		return MakeErrorJson(TEXT("'id' query parameter is required (from the taskId returned by an async request)."));
 	}
 
-	// Send the response back via the HTTP callback (non-blocking)
-	TUniquePtr<FHttpServerResponse> HttpResp = FHttpServerResponse::Create(
-		Response, TEXT("application/json"));
-	Req->OnComplete(MoveTemp(HttpResp));
+	// Copy everything we need under the lock, build JSON outside it.
+	FBackgroundTask Snapshot;
+	bool bFound = false;
+	int32 RetainedCount = 0;
+	{
+		FScopeLock Lock(&TasksLock);
+		RetainedCount = Tasks.Num();
+		if (const TSharedPtr<FBackgroundTask>* Found = Tasks.Find(*Id))
+		{
+			Snapshot = **Found;
+			bFound = true;
+		}
+	}
+	if (!bFound)
+	{
+		return MakeErrorJson(FString::Printf(
+			TEXT("Unknown task id '%s' (%d tasks retained; completed tasks are evicted after %d)."),
+			**Id, RetainedCount, MaxRetainedTasks));
+	}
 
-	return true;
+	TSharedRef<FJsonObject> J = MakeShared<FJsonObject>();
+	J->SetBoolField(TEXT("success"), true);
+	J->SetStringField(TEXT("taskId"), Snapshot.Id);
+	J->SetStringField(TEXT("endpoint"), Snapshot.Endpoint);
+	const TCHAR* StateStr =
+		Snapshot.State == EBackgroundTaskState::Pending ? TEXT("pending") :
+		Snapshot.State == EBackgroundTaskState::Running ? TEXT("running") : TEXT("done");
+	J->SetStringField(TEXT("state"), StateStr);
+	const FDateTime End = (Snapshot.State == EBackgroundTaskState::Done) ? Snapshot.EndedAt : FDateTime::UtcNow();
+	J->SetNumberField(TEXT("elapsedSeconds"), (End - Snapshot.CreatedAt).GetTotalSeconds());
+	if (Snapshot.State == EBackgroundTaskState::Done)
+	{
+		// The stored result is itself JSON — embed it as an object when it parses, raw otherwise.
+		TSharedPtr<FJsonObject> ResultObj;
+		TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Snapshot.ResultJson);
+		if (FJsonSerializer::Deserialize(Reader, ResultObj) && ResultObj.IsValid())
+		{
+			J->SetObjectField(TEXT("result"), ResultObj);
+		}
+		else
+		{
+			J->SetStringField(TEXT("resultText"), Snapshot.ResultJson);
+		}
+	}
+	return JsonToString(J);
 }
 
 void FBlueprintMCPServer::RegisterHandlers()
 {
 	// Mutation endpoints — wrapped in undo transactions by ProcessOneRequest()
 	MutationEndpoints = {
+		TEXT("landscapeImportHeightmap"),
 		TEXT("replaceFunctionCalls"),
 		TEXT("changeVariableType"),
 		TEXT("changeFunctionParamType"),
@@ -1306,13 +1528,17 @@ void FBlueprintMCPServer::RegisterHandlers()
 		TEXT("addAnimTransition"),
 		TEXT("setTransitionRule"),
 		TEXT("addAnimNode"),
+		TEXT("setAnimNodeProperties"),
 		TEXT("addStateMachine"),
 		TEXT("setStateAnimation"),
 		TEXT("setMirrorTableRows"),
 		TEXT("removeMirrorTableRows"),
+		TEXT("createMirrorTable"),
+		TEXT("setBlendProfile"),
 		TEXT("duplicateGroomBinding"),
 		TEXT("setGroomBindingTargetMesh"),
 		TEXT("addSkeletonSocket"),
+		TEXT("montageEdit"),
 		TEXT("removeSkeletonSocket"),
 		TEXT("copySkeletonSockets"),
 		TEXT("rebuildGroomBindings"),
@@ -1332,8 +1558,9 @@ void FBlueprintMCPServer::RegisterHandlers()
 		TEXT("setCVar"),
 		TEXT("clearOutputLog"),
 		TEXT("startPIE"),
-		TEXT("undo"),
-		TEXT("redo"),
+		// CLAUDE-NOTE (2026-11-18): undo/redo must NOT be mutation endpoints. ExecuteEndpoint wraps
+		// mutations in BeginTransaction/EndTransaction, so HandleUndo undid its own empty wrapper
+		// ("Undone: BlueprintMCP: undo") and the user's last action stayed put (seen live in LevelUp).
 		TEXT("addWidget"),
 		TEXT("removeWidget"),
 		TEXT("setWidgetProperty"),
@@ -1399,6 +1626,8 @@ void FBlueprintMCPServer::RegisterHandlers()
 	HandlerMap.Add(TEXT("searchByType"),      [this](const TMap<FString, FString>& P, const FString&) { return HandleSearchByType(P); });
 	HandlerMap.Add(TEXT("skeleton"),          [this](const TMap<FString, FString>& P, const FString&) { return HandleGetSkeleton(P); });
 	HandlerMap.Add(TEXT("addSkeletonSocket"),    [this](const TMap<FString, FString>&, const FString& B) { return HandleAddSkeletonSocket(B); });
+	HandlerMap.Add(TEXT("montageRead"),          [this](const TMap<FString, FString>&, const FString& B) { return HandleMontageRead(B); });
+	HandlerMap.Add(TEXT("montageEdit"),          [this](const TMap<FString, FString>&, const FString& B) { return HandleMontageEdit(B); });
 	HandlerMap.Add(TEXT("removeSkeletonSocket"), [this](const TMap<FString, FString>&, const FString& B) { return HandleRemoveSkeletonSocket(B); });
 	HandlerMap.Add(TEXT("copySkeletonSockets"),  [this](const TMap<FString, FString>&, const FString& B) { return HandleCopySkeletonSockets(B); });
 	HandlerMap.Add(TEXT("rebuildGroomBindings"), [this](const TMap<FString, FString>&, const FString& B) { return HandleRebuildGroomBindings(B); });
@@ -1431,6 +1660,18 @@ void FBlueprintMCPServer::RegisterHandlers()
 	HandlerMap.Add(TEXT("validateAllBlueprints"),   [this](const TMap<FString, FString>&, const FString& B) { return HandleValidateAllBlueprints(B); });
 	HandlerMap.Add(TEXT("addNode"),                 [this](const TMap<FString, FString>&, const FString& B) { return HandleAddNode(B); });
 	HandlerMap.Add(TEXT("buildGraph"),              [this](const TMap<FString, FString>&, const FString& B) { return HandleBuildGraph(B); });
+	// CLAUDE-NOTE: applyGraphSpec is deliberately NOT in MutationEndpoints: it runs its own transaction, because
+	// it rolls back by undoing it, and an outer one would make that undo impossible.
+	HandlerMap.Add(TEXT("graphSpec"),               [this](const TMap<FString, FString>& P, const FString&) { return HandleGetGraphSpec(P); });
+	HandlerMap.Add(TEXT("applyGraphSpec"),          [this](const TMap<FString, FString>&, const FString& B) { return HandleApplyGraphSpec(B); });
+	// The two widget writers run their own transaction too.
+	HandlerMap.Add(TEXT("widgetSpec"),               [this](const TMap<FString, FString>& P, const FString&) { return HandleGetWidgetSpec(P); });
+	HandlerMap.Add(TEXT("applyWidgetSpec"),          [this](const TMap<FString, FString>&, const FString& B) { return HandleApplyWidgetSpec(B); });
+	HandlerMap.Add(TEXT("writeWidgetAnimation"),     [this](const TMap<FString, FString>&, const FString& B) { return HandleWriteWidgetAnimation(B); });
+	HandlerMap.Add(TEXT("widgetPreview"),            [this](const TMap<FString, FString>&, const FString& B) { return HandleWidgetPreview(B); });
+	HandlerMap.Add(TEXT("metaSoundNodes"),           [this](const TMap<FString, FString>& P, const FString&) { return HandleMetaSoundNodes(P); });
+	HandlerMap.Add(TEXT("metaSoundSpec"),            [this](const TMap<FString, FString>& P, const FString&) { return HandleGetMetaSoundSpec(P); });
+	HandlerMap.Add(TEXT("renderSound"),              [this](const TMap<FString, FString>&, const FString& B) { return HandleRenderSound(B); });
 	HandlerMap.Add(TEXT("renameAsset"),             [this](const TMap<FString, FString>&, const FString& B) { return HandleRenameAsset(B); });
 	HandlerMap.Add(TEXT("reparentBlueprint"),       [this](const TMap<FString, FString>&, const FString& B) { return HandleReparentBlueprint(B); });
 	HandlerMap.Add(TEXT("setBlueprintDefault"),     [this](const TMap<FString, FString>&, const FString& B) { return HandleSetBlueprintDefault(B); });
@@ -1497,10 +1738,13 @@ void FBlueprintMCPServer::RegisterHandlers()
 	HandlerMap.Add(TEXT("addAnimTransition"),       [this](const TMap<FString, FString>&, const FString& B) { return HandleAddAnimTransition(B); });
 	HandlerMap.Add(TEXT("setTransitionRule"),       [this](const TMap<FString, FString>&, const FString& B) { return HandleSetTransitionRule(B); });
 	HandlerMap.Add(TEXT("addAnimNode"),             [this](const TMap<FString, FString>&, const FString& B) { return HandleAddAnimNode(B); });
+	HandlerMap.Add(TEXT("setAnimNodeProperties"),   [this](const TMap<FString, FString>&, const FString& B) { return HandleSetAnimNodeProperties(B); });
 	HandlerMap.Add(TEXT("addStateMachine"),         [this](const TMap<FString, FString>&, const FString& B) { return HandleAddStateMachine(B); });
 	HandlerMap.Add(TEXT("setStateAnimation"),       [this](const TMap<FString, FString>&, const FString& B) { return HandleSetStateAnimation(B); });
 	HandlerMap.Add(TEXT("listMirrorTableRows"),     [this](const TMap<FString, FString>&, const FString& B) { return HandleListMirrorTableRows(B); });
 	HandlerMap.Add(TEXT("setMirrorTableRows"),      [this](const TMap<FString, FString>&, const FString& B) { return HandleSetMirrorTableRows(B); });
+	HandlerMap.Add(TEXT("createMirrorTable"),       [this](const TMap<FString, FString>&, const FString& B) { return HandleCreateMirrorTable(B); });
+	HandlerMap.Add(TEXT("setBlendProfile"),         [this](const TMap<FString, FString>&, const FString& B) { return HandleSetBlendProfile(B); });
 	HandlerMap.Add(TEXT("removeMirrorTableRows"),   [this](const TMap<FString, FString>&, const FString& B) { return HandleRemoveMirrorTableRows(B); });
 	HandlerMap.Add(TEXT("listAnimSlots"),           [this](const TMap<FString, FString>&, const FString& B) { return HandleListAnimSlots(B); });
 	HandlerMap.Add(TEXT("listSyncGroups"),          [this](const TMap<FString, FString>&, const FString& B) { return HandleListSyncGroups(B); });
@@ -1554,6 +1798,9 @@ void FBlueprintMCPServer::RegisterHandlers()
 	HandlerMap.Add(TEXT("bindWidgetEvent"), [this](const TMap<FString, FString>&, const FString& B) { return HandleBindWidgetEvent(B); });
 	HandlerMap.Add(TEXT("clearOutputLog"), [this](const TMap<FString, FString>&, const FString& B) { return HandleClearOutputLog(B); });
 	HandlerMap.Add(TEXT("clearSelection"), [this](const TMap<FString, FString>&, const FString& B) { return HandleClearSelection(B); });
+	HandlerMap.Add(TEXT("uiFind"), [this](const TMap<FString, FString>&, const FString& B) { return HandleUIFind(B); });
+	HandlerMap.Add(TEXT("uiClick"), [this](const TMap<FString, FString>&, const FString& B) { return HandleUIClick(B); });
+	HandlerMap.Add(TEXT("uiSetText"), [this](const TMap<FString, FString>&, const FString& B) { return HandleUISetText(B); });
 	HandlerMap.Add(TEXT("createCurveTable"), [this](const TMap<FString, FString>&, const FString& B) { return HandleCreateCurveTable(B); });
 	HandlerMap.Add(TEXT("createDataAsset"), [this](const TMap<FString, FString>&, const FString& B) { return HandleCreateDataAsset(B); });
 	HandlerMap.Add(TEXT("createDataTable"), [this](const TMap<FString, FString>&, const FString& B) { return HandleCreateDataTable(B); });
@@ -1603,6 +1850,8 @@ void FBlueprintMCPServer::RegisterHandlers()
 	HandlerMap.Add(TEXT("setActorTransform"), [this](const TMap<FString, FString>& P, const FString& B) { return HandleSetActorTransform(P, B); });
 	HandlerMap.Add(TEXT("setActorVisibility"), [this](const TMap<FString, FString>&, const FString& B) { return HandleSetActorVisibility(B); });
 	HandlerMap.Add(TEXT("setCvar"), [this](const TMap<FString, FString>&, const FString& B) { return HandleSetCVar(B); });
+	HandlerMap.Add(TEXT("landscapeImportHeightmap"), [this](const TMap<FString, FString>&, const FString& B) { return HandleLandscapeImportHeightmap(B); });
+	HandlerMap.Add(TEXT("landscapeExportHeightmap"), [this](const TMap<FString, FString>&, const FString& B) { return HandleLandscapeExportHeightmap(B); });
 	HandlerMap.Add(TEXT("setEditorSelection"), [this](const TMap<FString, FString>&, const FString& B) { return HandleSetEditorSelection(B); });
 	HandlerMap.Add(TEXT("setGameView"), [this](const TMap<FString, FString>&, const FString& B) { return HandleSetGameView(B); });
 	HandlerMap.Add(TEXT("setRealtimeRendering"), [this](const TMap<FString, FString>&, const FString& B) { return HandleSetRealtimeRendering(B); });
@@ -2133,15 +2382,16 @@ TSharedPtr<FJsonObject> FBlueprintMCPServer::SerializeNode(UEdGraphNode* Node)
 		}
 		NJ->SetArrayField(TEXT("parameters"), ParamArr);
 	}
-	else if (auto* Ev = Cast<UK2Node_Event>(Node))
-	{
-		NJ->SetStringField(TEXT("eventName"), Ev->EventReference.GetMemberName().ToString());
-		NJ->SetStringField(TEXT("nodeType"), Ev->bOverrideFunction ? TEXT("OverrideEvent") : TEXT("Event"));
-	}
+	// CLAUDE-NOTE: CustomEvent must be checked BEFORE the generic Event branch — UK2Node_CustomEvent
+	// derives from UK2Node_Event, so the old order made this branch dead code: custom events were
+	// reported as nodeType "Event" and their parameter list never serialized. Same inheritance trap
+	// as the CallParentFunction/CallFunction pair above.
 	else if (auto* CE = Cast<UK2Node_CustomEvent>(Node))
 	{
 		NJ->SetStringField(TEXT("eventName"), CE->CustomFunctionName.ToString());
 		NJ->SetStringField(TEXT("nodeType"), TEXT("CustomEvent"));
+		// Details-panel button flag (docs/KNOWN-ISSUE-call-in-editor.md)
+		NJ->SetBoolField(TEXT("callInEditor"), CE->bCallInEditor);
 
 		// Serialize UserDefinedPins (parameter names and types)
 		TArray<TSharedPtr<FJsonValue>> ParamArr;
@@ -2159,6 +2409,11 @@ TSharedPtr<FJsonObject> FBlueprintMCPServer::SerializeNode(UEdGraphNode* Node)
 			ParamArr.Add(MakeShared<FJsonValueObject>(ParamJ));
 		}
 		NJ->SetArrayField(TEXT("parameters"), ParamArr);
+	}
+	else if (auto* Ev = Cast<UK2Node_Event>(Node))
+	{
+		NJ->SetStringField(TEXT("eventName"), Ev->EventReference.GetMemberName().ToString());
+		NJ->SetStringField(TEXT("nodeType"), Ev->bOverrideFunction ? TEXT("OverrideEvent") : TEXT("Event"));
 	}
 	else if (auto* VG = Cast<UK2Node_VariableGet>(Node))
 	{

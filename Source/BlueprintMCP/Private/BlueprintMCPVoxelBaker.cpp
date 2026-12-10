@@ -12,6 +12,7 @@
 // any actor owning a UProceduralMeshComponent, so we never have to link the marketplace plugin.
 
 #include "CoreMinimal.h"
+#include "Misc/EngineVersionComparison.h"
 #include "HAL/IConsoleManager.h"
 #include "Engine/Engine.h"
 #include "Engine/World.h"
@@ -133,11 +134,13 @@ namespace VoxelBake
 			}
 		}
 
-		// CLAUDE-NOTE: UE 5.7 deprecated direct UStaticMesh::ImportVersion access in favour of
-		// SetImportVersion(), which is a plain inline setter onto the same member — no behaviour
-		// change. Unlike the GetUsageByFlag work in this pass, this accessor does NOT exist on
-		// 5.6, so the 5.6 branch deliberately keeps the direct assignment. Engine-version-specific.
+		// CLAUDE-NOTE (dual-engine, 2026-09-22): SetImportVersion() does not exist on 5.6 (StaticMesh.h has no
+		// such symbol there) and is the non-deprecated form from 5.7 on. Plain inline setter onto the same member.
+#if UE_VERSION_OLDER_THAN(5, 7, 0)
+		StaticMesh->ImportVersion = EImportStaticMeshVersion::LastVersion;
+#else
 		StaticMesh->SetImportVersion(EImportStaticMeshVersion::LastVersion);
+#endif
 		StaticMesh->Build(false);
 		StaticMesh->PostEditChange();
 

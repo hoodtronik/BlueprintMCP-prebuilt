@@ -187,9 +187,27 @@ export function registerMutationTools(server: McpServer): void {
         return { content: [{ type: "text" as const, text: "Error: provide either all single-mode fields (blueprint, sourceNodeId, sourcePinName, targetNodeId, targetPinName) or 'batch'." }] };
       }
 
-      const body: Record<string, any> = batch
-        ? { batch }
-        : { blueprint, sourceNodeId, sourcePinName, targetNodeId, targetPinName };
+      // CLAUDE-NOTE (2026-11-18): the C++ /api/connect-pins handler only takes ONE link; a {batch} body came back
+      // "Missing required fields" for every call. Batch mode is done here instead: one request per link, in order,
+      // reported in the same shape the batch branch below expects.
+      if (batch) {
+        const results: any[] = [];
+        let saved: boolean | undefined;
+        for (const b of batch) {
+          const r = await uePost("/api/connect-pins", b);
+          results.push(r.error && !r.success
+            ? { error: `${b.sourcePinName} → ${b.targetPinName}: ${r.error}` }
+            : { sourcePinName: b.sourcePinName, targetPinName: b.targetPinName });
+          if (r.saved !== undefined) saved = r.saved;
+        }
+        const ok = results.filter((r) => !r.error).length;
+        const lines = [`Batch connect: ${ok}/${results.length} succeeded`];
+        for (const r of results) lines.push(r.error ? `  FAILED: ${r.error}` : `  OK: ${r.sourcePinName} → ${r.targetPinName}`);
+        if (saved !== undefined) lines.push(`Saved: ${saved}`);
+        return { content: [{ type: "text" as const, text: lines.join("\n") }] };
+      }
+
+      const body: Record<string, any> = { blueprint, sourceNodeId, sourcePinName, targetNodeId, targetPinName };
 
       const data = await uePost("/api/connect-pins", body);
 
@@ -377,6 +395,7 @@ export function registerMutationTools(server: McpServer): void {
       dispatcherName: z.string().optional().describe("Event dispatcher name for CallDispatcher — broadcasts an existing dispatcher on this Blueprint (add it first with add_event_dispatcher)"),
       castTarget: z.string().optional().describe("Target class name for DynamicCast (e.g. 'BP_PatientJson')"),
       eventName: z.string().optional().describe("Event name for CustomEvent (e.g. 'OnDataReady')"),
+      callInEditor: z.boolean().optional().describe("CustomEvent only: set the event's 'Call In Editor' flag so it appears as a clickable button in the Details panel of actor instances (default: false)"),
       actorClass: z.string().optional().describe("Actor class for SpawnActorFromClass (e.g. 'BP_Patient_Base'). Optional — can also be set via the class pin."),
       comment: z.string().optional().describe("Comment text for Comment node type"),
       width: z.number().optional().describe("Width for Comment node (default: 400)"),
@@ -384,7 +403,7 @@ export function registerMutationTools(server: McpServer): void {
       posX: z.number().optional().describe("X position in the graph (optional)"),
       posY: z.number().optional().describe("Y position in the graph (optional)"),
     },
-    async ({ blueprint, graph, nodeType, typeName, functionName, className, variableName, dispatcherName, castTarget, eventName, actorClass, comment, width, height, posX, posY }) => {
+    async ({ blueprint, graph, nodeType, typeName, functionName, className, variableName, dispatcherName, castTarget, eventName, callInEditor, actorClass, comment, width, height, posX, posY }) => {
       const err = await ensureUE();
       if (err) return { content: [{ type: "text" as const, text: err }] };
 
@@ -396,6 +415,7 @@ export function registerMutationTools(server: McpServer): void {
       if (dispatcherName) body.dispatcherName = dispatcherName;
       if (castTarget) body.castTarget = castTarget;
       if (eventName) body.eventName = eventName;
+      if (callInEditor !== undefined) body.callInEditor = callInEditor;
       if (actorClass) body.actorClass = actorClass;
       if (comment) body.comment = comment;
       if (width !== undefined) body.width = width;

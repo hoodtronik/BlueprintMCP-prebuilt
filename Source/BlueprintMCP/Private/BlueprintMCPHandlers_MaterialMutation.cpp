@@ -1,4 +1,5 @@
 #include "BlueprintMCPServer.h"
+#include "Misc/EngineVersionComparison.h"
 #include "Materials/Material.h"
 #include "Materials/MaterialInstanceConstant.h"
 #include "Materials/MaterialFunction.h"
@@ -402,13 +403,13 @@ FString FBlueprintMCPServer::HandleSetMaterialProperty(const FString& Body)
 			Material->PostEditChange();
 		}
 	}
-	// CLAUDE-NOTE: these three read via GetUsageByFlag() and write via SetUsageByFlag() instead of
-	// touching the bUsedWith* members, which UE 5.8 deprecated and Epic will make private. Both
-	// accessors predate 5.6, so this form is correct on both engines. The swap is behaviour-
-	// preserving by construction: engine-side SetUsageByFlag() is a switch that assigns the very
-	// same member, and its contract ("doesn't validate the usage flag... doesn't trigger
-	// recompilation") matches what the direct assignment did. Deliberately NOT SetMaterialUsage(),
-	// which additionally validates and can kick off a recompile — that would be a behaviour change.
+	// CLAUDE-NOTE (dual-engine, 2026-09-22): reads go through GetUsageByFlag(), public on every engine.
+	// WRITES are version-gated because UMaterial::SetUsageByFlag() is PRIVATE on 5.6 AND 5.7 (checked in
+	// Runtime/Engine/Public/Materials/Material.h: 5.6 line 1464, 5.7 line 1479) and only public from 5.8
+	// (line 1567). On 5.8 the bUsedWith* members are deprecated, so each engine gets the form that compiles
+	// warning-free there; behaviour is identical because engine-side SetUsageByFlag() is a switch that
+	// assigns the very same member. Deliberately NOT SetMaterialUsage(): that validates and can trigger
+	// a recompile, which would be a behaviour change rather than a compatibility fix.
 	else if (Property == TEXT("bUsedWithSkeletalMesh"))
 	{
 		bool bValue = Json->GetBoolField(TEXT("value"));
@@ -418,7 +419,11 @@ FString FBlueprintMCPServer::HandleSetMaterialProperty(const FString& Body)
 		if (!bDryRun)
 		{
 			Material->PreEditChange(nullptr);
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
+			Material->bUsedWithSkeletalMesh = bValue ? 1 : 0;
+#else
 			Material->SetUsageByFlag(MATUSAGE_SkeletalMesh, bValue);
+#endif
 			Material->PostEditChange();
 		}
 	}
@@ -431,7 +436,11 @@ FString FBlueprintMCPServer::HandleSetMaterialProperty(const FString& Body)
 		if (!bDryRun)
 		{
 			Material->PreEditChange(nullptr);
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
+			Material->bUsedWithMorphTargets = bValue ? 1 : 0;
+#else
 			Material->SetUsageByFlag(MATUSAGE_MorphTargets, bValue);
+#endif
 			Material->PostEditChange();
 		}
 	}
@@ -444,7 +453,11 @@ FString FBlueprintMCPServer::HandleSetMaterialProperty(const FString& Body)
 		if (!bDryRun)
 		{
 			Material->PreEditChange(nullptr);
+#if UE_VERSION_OLDER_THAN(5, 8, 0)
+			Material->bUsedWithNiagaraSprites = bValue ? 1 : 0;
+#else
 			Material->SetUsageByFlag(MATUSAGE_NiagaraSprites, bValue);
+#endif
 			Material->PostEditChange();
 		}
 	}
