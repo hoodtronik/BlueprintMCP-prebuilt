@@ -69,7 +69,20 @@ public class BlueprintMCP : ModuleRules
 			// wrap themselves in GIsRunningUnattendedScript, which is what makes them safe to call
 			// from an MCP request — the raw FEditorFileUtils path can raise a modal save dialog and
 			// deadlock the game thread the handler runs on.
-			"LevelEditor"
+			"LevelEditor",
+			// CLAUDE-NOTE (2026-11-18): landscape_import_heightmap / landscape_export_heightmap
+			// (BlueprintMCPHandlers_Landscape.cpp) use FLandscapeEditDataInterface +
+			// FScopedSetLandscapeEditingLayer. Python's landscape_import_heightmap_from_render_target
+			// refuses landscapes with Edit Layers, which is most real projects.
+			"Landscape",
+			// CLAUDE-NOTE (2026-12-10): widget animations (BlueprintMCPHandlers_WidgetText.cpp) and MetaSound reading
+			// (BlueprintMCPHandlers_Audio.cpp). MetaSound is on by default in every project; the .uplugin lists it.
+			"MovieScene",
+			"MovieSceneTracks",
+			"AudioExtensions",
+			"MetasoundEngine",
+			"MetasoundFrontend",
+			"MetasoundGraphCore"
 		});
 	}
 }

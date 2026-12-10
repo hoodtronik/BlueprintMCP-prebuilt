@@ -11,26 +11,41 @@ without a C++ toolchain or a compile-on-open step.
 > **On UE 5.8? Use the [`5.8` branch](https://github.com/hoodtronik/BlueprintMCP-prebuilt/tree/5.8).**
 > Prebuilt binaries are engine-version-specific and will not load across versions.
 >
-> | Engine | Branch | Source repo |
-> |---|---|---|
-> | UE 5.6 | `main` (you are here) | [`Unreal-MCP-Ultra`](https://github.com/hoodtronik/Unreal-MCP-Ultra) |
-> | UE 5.8 | `5.8` | [`Unreal-MCP-Ultra-5.8`](https://github.com/hoodtronik/Unreal-MCP-Ultra-5.8) |
-
-> Built from [`hoodtronik/Unreal-MCP-Ultra`](https://github.com/hoodtronik/Unreal-MCP-Ultra)
-> (formerly `ue5-mcp`) @ commit
-> [`fa83d35`](https://github.com/hoodtronik/Unreal-MCP-Ultra/commit/fa83d35) (branch `main`).
+> | Engine | Branch |
+> |---|---|
+> | UE 5.6 | [`main`](https://github.com/hoodtronik/BlueprintMCP-prebuilt/tree/main) (you are here) |
+> | UE 5.8 | [`5.8`](https://github.com/hoodtronik/BlueprintMCP-prebuilt/tree/5.8) |
 >
-> **New in this build — level Blueprints on demand.** Every tool that takes a Blueprint name
+> Both are built from the same source, [`Unreal-MCP-Ultra`](https://github.com/hoodtronik/Unreal-MCP-Ultra).
+
+> Built from [`Unreal-MCP-Ultra`](https://github.com/hoodtronik/Unreal-MCP-Ultra) @ commit
+> [`44c1b30`](https://github.com/hoodtronik/Unreal-MCP-Ultra/commit/44c1b30), 10 December 2026. The optional Riot Crowd plugin also links
+> `MassCore` on UE 5.8, which that commit does not do yet.
+>
+> **New in this build:**
+> - **Stage production:** `asset_ops`, `validate_assets`, `get_mesh_report`, `mesh_setup`, `replace_actors`,
+>   `data_layers`, `level_instances`, `validate_sequence`, `perf_capture`, `source_control`.
+> - **Blueprint graphs as text:** `read_graph_text` / `write_graph_text` read or write a whole graph in one call.
+>   A write is compiled, and undone if anything is wrong.
+> - **UI:** `read_widget_text` / `write_widget_text`, `widget_animation`, and `widget_preview` (a picture of a
+>   widget at any screen size).
+> - **Audio:** `audio_report`, `audio_setup`, `sound_render`, and MetaSounds with `metasound_nodes`,
+>   `metasound_build` and `metasound_read`.
+> - **Pose Search add-on**, now included (see below), and the script that `carve_under_actor` needs.
+>
+> `AGENTS.md` lists which tool to use for which job. The notes below are from earlier builds.
+>
+> **Level Blueprints on demand.** Every tool that takes a Blueprint name
 > now accepts a map name too, and if that map has no Level Blueprint yet one is created for it
 > instead of the call failing. Level-Blueprint variables and event graphs can therefore be authored
 > from scratch on a fresh map (RenderStream / disguise exposure, level-scripted bridges).
 >
-> **Also new — port-bind retry, `BlueprintMCP.Restart`, background tasks.** The editor
+> **Port-bind retry, `BlueprintMCP.Restart`, background tasks.** The editor
 > subsystem retries the HTTP port bind instead of giving up silently, the `BlueprintMCP.Restart`
 > console command restarts the server in-session, and long operations can run detached with
 > `?async=1` and be polled through `get_task_status`.
 >
-> **New in this build — inline-image vision tools.** `viewport_capture` returns what the editor is
+> **Inline-image vision tools.** `viewport_capture` returns what the editor is
 > showing **inline in the tool result** as a PNG image block rather than writing a file and handing
 > back a path, so an agent can look at the level viewport, a running PIE session, or a Blueprint
 > node graph without spending extra tool calls on a file round-trip. `vision_mode` makes that
@@ -46,7 +61,7 @@ without a C++ toolchain or a compile-on-open step.
 > `take_screenshot`), and the duplicate-frame digest cannot be an exact pixel hash, because TAA and
 > temporal accumulation mean two captures of an unchanged scene are never bit-identical. Both fixed.
 >
-> **Also new — lighting and rendering tools.** `list_lights` reports every light in the level with its type,
+> **Lighting and rendering tools.** `list_lights` reports every light in the level with its type,
 > mobility, intensity, colour, temperature and type-specific settings; there was previously no way
 > to enumerate a level's lighting at all. `spawn_light` creates and configures a
 > directional / point / spot / rect / sky light in one call, and `set_light_property` changes one by
@@ -149,12 +164,33 @@ Then enable both it and `MassGameplay` in your `.uproject` and restart the edito
 Its binary is prebuilt too, and carries the same `BuildId` as the core plugin — both must come from
 the same release or the editor will reject them.
 
+### Optional: Pose Search
+
+`PoseSearchExt/` adds the `pose_search_build` and `pose_search_query` tools (Motion Matching). It is prebuilt
+too and installs the same way, as a sibling:
+
+```
+YourProject/Plugins/BlueprintMCPPoseSearch/   <-- copy PoseSearchExt/ here
+```
+
+```json
+{ "Name": "BlueprintMCPPoseSearch", "Enabled": true },
+{ "Name": "PoseSearch", "Enabled": true }
+```
+
+### Optional: landscape carving
+
+`carve_under_actor` needs numpy in Unreal's Python. Enable Epic's **Python Foundation Packages** plugin to get it
+(it downloads the packages the next time the editor starts). No other tool needs it.
+
+```json
+{ "Name": "PythonFoundationPackages", "Enabled": true }
+```
+
 ## Notes
 
 - Binaries are tracked in this repo on purpose (`*.pdb` is excluded to keep it lean).
-- If your engine version differs from 5.6, rebuild from the
-  [source repo](https://github.com/hoodtronik/Unreal-MCP-Ultra) instead — prebuilt binaries are
-  engine-version-specific.
+- On any other engine version, rebuild from the [source repo](https://github.com/hoodtronik/Unreal-MCP-Ultra) instead.
 - The MCP server bridge under `Tools/` still needs `npm install && npm run build`
   if you want to connect an MCP client; see the source repo for setup.
 

@@ -4,9 +4,9 @@
      (Codex, Cursor, Gemini CLI, Copilot, Claude Code, ...). CLAUDE.md and GEMINI.md only import it.
      Put project rules here, not in an agent-specific file. -->
 
-A UE5 editor plugin that exposes ~240 MCP tools for inspecting and modifying Blueprints, materials,
-Anim Blueprints, levels and Sequencer. Targets **UE 5.6.1**, also builds and runs on **UE 5.8.3**
-from the same tree.
+A UE5 editor plugin that exposes ~390 MCP tools for inspecting and modifying Blueprints, materials,
+Anim Blueprints, levels and Sequencer. Targets **UE 5.6.1**, also builds and runs on **UE 5.8.3** and
+**UE 5.9 Preview** from the same tree (version gates, no fork).
 
 ## CLAUDE-NOTE convention — source of truth
 
@@ -67,6 +67,37 @@ Habits that the tools encode: scrub twice before reading bones (they refresh bet
 only numbers; a camera added by Sequencer has focus/aperture TRACKS that override component edits; spawnable
 templates ignore setter functions (write properties); keep test content in /Game/_MCPLab.
 
+## Stage production: job -> tool map
+
+Python-backed (no DLL rebuild), same on 5.6 and 5.8; they need a full editor, not the commandlet.
+- Assets: asset_ops (info, move, duplicate, fix_redirectors) · validate_assets · get_mesh_report -> mesh_setup
+- Levels: replace_actors (dryRun first) · data_layers (World Partition only) · level_instances
+- Before a render or a handover: validate_sequence · perf_capture · validate_assets
+- Perforce: source_control. It has no submit, discard or sync on purpose; leave those to a person.
+Check out an asset AND everything that uses it before moving it: Unreal otherwise opens a blocking dialog, so
+asset_ops refuses. Regression test: `Tools/test/manual/stagepack-e2e.mjs`, on a throwaway project only.
+
+## Blueprint graphs as text
+
+Reach for `read_graph_text` / `write_graph_text` before `add_node`, `connect_pins` or `build_graph`: one line per
+node, the whole graph in one call, on 5.6 and 5.8 alike. Writing is all or nothing: it is compiled, and on any problem
+undone and reported by line. `dryRun` does the same and always undoes. Variables and functions must exist first
+(`add_variable`, `create_graph`). Use `mode: "replace"` only with text that was read with its `#ids`.
+Not creatable from text (they can be wired and kept): timelines, collapsed graphs, anim nodes, Add Component.
+Live regression test: `Tools/test/manual/graph-text-e2e.mjs` (undo history, open editors, Widget Blueprints).
+
+## UI and audio: job -> tool map
+
+- Widget layout: read_widget_text -> write_widget_text (one line per widget, indented = inside; all or nothing like
+  graph text) before add_widget / set_widget_property · widget_animation (tracks and keys) ·
+  widget_preview (a picture at any screen size and animation time, with positions and overflow flags; needs a full editor)
+- Sound assets: audio_report (measured LUFS, peak, clipping, silence) -> audio_setup (class, submix, attenuation,
+  looping..., or match loudness with targetLufs). Audio on a sequence is seq_audio.
+- MetaSound: metasound_nodes (exact class and pin names) -> metasound_build (checks all, then renders and measures) ·
+  metasound_read (the same JSON) · sound_render (WAV with chosen parameter values)
+Function bindings of widgets are shown as `// notes` in the text and cannot be written with it.
+Live regression tests: `Tools/test/manual/widget-text-e2e.mjs` and `audio-e2e.mjs`, on a throwaway project only.
+
 ## Using the MCP server
 
 - **Connecting a client:** see `docs/mcp-clients.md` (Claude Code, Claude Desktop, Cursor,
@@ -93,7 +124,7 @@ templates ignore setter functions (write properties); keep test content in /Game
 >   `run_python`, `snapshot_graph`/`diff_graph`/`restore_graph`, material expression editing, `vision_mode`,
 >   headless/commandlet runs, and **everything on 5.6** (Epic's is 5.8-only).
 > - **Epic's server:** breadth — GAS, StateTree, UMG, physics, textures/meshes, project tooling, plugin
->   scaffolding + Live Coding, and Blueprint graph authoring through `write_graph_dsl`/`read_graph_dsl`.
+>   scaffolding + Live Coding. (For Blueprint graphs, `read_graph_text`/`write_graph_text` here do the job of its `*_graph_dsl`.)
 >   Address tools by dotted class path via `call_tool`; `describe_toolset` on a big set overflows — grep the
 >   saved result. Its image tools return base64 JSON; use `vision_mode` here for eyes.
 > Setup for a new 5.8 project: `blueprintmcp-install` skill, Step 6.
@@ -116,6 +147,11 @@ templates ignore setter functions (write properties); keep test content in /Game
 
 The plugin targets **UE 5.6.1**; the prebuilt binaries are 5.6/Win64. UE 5.8.3 is also built and
 verified from the same tree.
+
+> **CLAUDE-NOTE (2026-12-02): UE 5.9 Preview** (CL 60738873) builds from the same tree with one gate
+> (`ALandscape::HasLayersContent`, deprecated from 5.8). Headless suite 808 passed / 72 skipped / 0 failed on 5.9;
+> live in MyLab_5_9_Preview: 9847 bind, `vision_mode` frames, previz `selfcheck()`, and the `epic_*` bridge
+> (112 Epic toolsets) all pass. Build host: `F:\.bpmcp-build-59\BuildHost59`. Stay one tree: do not fork per engine.
 
 This used to be documented as "5.4+", which was aspirational rather than verified — nothing in the
 repo has been built against 5.4 or 5.5 in a long time, and some engine APIs the plugin uses do not
