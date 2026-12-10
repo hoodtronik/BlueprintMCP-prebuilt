@@ -19,8 +19,7 @@ without a C++ toolchain or a compile-on-open step.
 > Both are built from the same source, [`Unreal-MCP-Ultra`](https://github.com/hoodtronik/Unreal-MCP-Ultra).
 
 > Built from [`Unreal-MCP-Ultra`](https://github.com/hoodtronik/Unreal-MCP-Ultra) @ commit
-> [`44c1b30`](https://github.com/hoodtronik/Unreal-MCP-Ultra/commit/44c1b30), 10 December 2026. The optional Riot Crowd plugin also links
-> `MassCore` on UE 5.8, which that commit does not do yet.
+> [`0e5bd4e`](https://github.com/hoodtronik/Unreal-MCP-Ultra/commit/0e5bd4e), 10 December 2026.
 >
 > **New in this build:**
 > - **Stage production:** `asset_ops`, `validate_assets`, `get_mesh_report`, `mesh_setup`, `replace_actors`,
@@ -31,7 +30,11 @@ without a C++ toolchain or a compile-on-open step.
 >   widget at any screen size).
 > - **Audio:** `audio_report`, `audio_setup`, `sound_render`, and MetaSounds with `metasound_nodes`,
 >   `metasound_build` and `metasound_read`.
-> - **Pose Search add-on**, now included (see below), and the script that `carve_under_actor` needs.
+> - **Game systems:** Behavior Trees as text (`read_behavior_tree` / `write_behavior_tree`, `behavior_tree_nodes`,
+>   `blackboard`), `gameplay_tags`, `gameplay_effect` (GAS) and `input_setup` (Enhanced Input).
+> - **Game systems add-on** (optional, see below): StateTrees as text (`read_state_tree` / `write_state_tree`,
+>   `state_tree_nodes`) and `widget_viewmodel` (MVVM).
+> - **Pose Search add-on**, included (see below), and the script that `carve_under_actor` needs.
 >
 > `AGENTS.md` lists which tool to use for which job. The notes below are from earlier builds.
 >
@@ -177,6 +180,22 @@ YourProject/Plugins/BlueprintMCPPoseSearch/   <-- copy PoseSearchExt/ here
 { "Name": "BlueprintMCPPoseSearch", "Enabled": true },
 { "Name": "PoseSearch", "Enabled": true }
 ```
+
+### Optional: StateTree and view models
+
+`GameSystemsExt/` adds `read_state_tree`, `write_state_tree`, `state_tree_nodes` and `widget_viewmodel`. It is
+prebuilt too and installs the same way, as a sibling. It switches on Unreal's StateTree, GameplayStateTree and
+ModelViewViewModel plugins.
+
+```
+YourProject/Plugins/BlueprintMCPGameSystems/   <-- copy GameSystemsExt/ here
+```
+
+```json
+{ "Name": "BlueprintMCPGameSystems", "Enabled": true }
+```
+
+`gameplay_effect` works in projects that have Unreal's **Gameplay Abilities** plugin on.
 
 ### Optional: landscape carving
 
