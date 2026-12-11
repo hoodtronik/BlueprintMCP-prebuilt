@@ -19,7 +19,7 @@ without a C++ toolchain or a compile-on-open step.
 > Both are built from the same source, [`Unreal-MCP-Ultra`](https://github.com/hoodtronik/Unreal-MCP-Ultra).
 
 > Built from [`Unreal-MCP-Ultra`](https://github.com/hoodtronik/Unreal-MCP-Ultra) @ commit
-> [`d9dd08e`](https://github.com/hoodtronik/Unreal-MCP-Ultra/commit/d9dd08e), 10 December 2026.
+> [`658dde8`](https://github.com/hoodtronik/Unreal-MCP-Ultra/commit/658dde8), 11 December 2026.
 >
 > **New in this build:**
 > - **Stage production:** `asset_ops`, `validate_assets`, `get_mesh_report`, `mesh_setup`, `replace_actors`,
@@ -34,9 +34,12 @@ without a C++ toolchain or a compile-on-open step.
 >   `blackboard`), `gameplay_tags`, `gameplay_effect` (GAS) and `input_setup` (Enhanced Input).
 > - **Game systems add-on** (optional, see below): StateTrees as text (`read_state_tree` / `write_state_tree`,
 >   `state_tree_nodes`) and `widget_viewmodel` (MVVM).
-> - **Content, settings and play-time checks (new in this update):** `import_files` (textures, sounds, meshes),
+> - **Content, settings and play-time checks:** `import_files` (textures, sounds, meshes),
 >   `data_table` (rows), `project_settings`, `edit_enum`, `physics_asset`, `nav_query`, and with the game running
->   `pie_input` and `ability_inspect`. 403 tools in all.
+>   `pie_input` and `ability_inspect`.
+> - **Structs, pixels, abilities, cues and EQS (new in this update):** `edit_struct` (rename, reorder, defaults),
+>   `texture_pixels` (pixel values, region statistics, PNG export), `gameplay_ability`, `gameplay_cue`, and `eqs`
+>   (Environment Queries as text, run for an actor). 408 tools in all.
 > - **Pose Search add-on**, included (see below), and the script that `carve_under_actor` needs.
 >
 > `AGENTS.md` lists which tool to use for which job. The notes below are from earlier builds.
