@@ -19,7 +19,7 @@ without a C++ toolchain or a compile-on-open step.
 > Both are built from the same source, [`Unreal-MCP-Ultra`](https://github.com/hoodtronik/Unreal-MCP-Ultra).
 
 > Built from [`Unreal-MCP-Ultra`](https://github.com/hoodtronik/Unreal-MCP-Ultra) @ commit
-> [`7e0c782`](https://github.com/hoodtronik/Unreal-MCP-Ultra/commit/7e0c782), 11 December 2026.
+> [`63151ba`](https://github.com/hoodtronik/Unreal-MCP-Ultra/commit/63151ba), 11 December 2026.
 >
 > **New in this build:**
 > - **Stage production:** `asset_ops`, `validate_assets`, `get_mesh_report`, `mesh_setup`, `replace_actors`,
@@ -48,6 +48,7 @@ without a C++ toolchain or a compile-on-open step.
 >   server trying to start a headless one; a tool whose route is missing in an older plugin copy now says the plugin
 >   needs updating instead of failing with "Cannot read properties of undefined".
 >   `set_blueprint_default` no longer crashes the editor after saving (it read a property the compile had freed).
+>   `viewport_pilot` puts the viewport's own field of view back on eject.
 > - **Pose Search add-on**, included (see below), and the script that `carve_under_actor` needs.
 >
 > `AGENTS.md` lists which tool to use for which job. The notes below are from earlier builds.
