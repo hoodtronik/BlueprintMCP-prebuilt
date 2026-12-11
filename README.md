@@ -19,7 +19,7 @@ without a C++ toolchain or a compile-on-open step.
 > Both are built from the same source, [`Unreal-MCP-Ultra`](https://github.com/hoodtronik/Unreal-MCP-Ultra).
 
 > Built from [`Unreal-MCP-Ultra`](https://github.com/hoodtronik/Unreal-MCP-Ultra) @ commit
-> [`658dde8`](https://github.com/hoodtronik/Unreal-MCP-Ultra/commit/658dde8), 11 December 2026.
+> [`c42ea5a`](https://github.com/hoodtronik/Unreal-MCP-Ultra/commit/c42ea5a), 11 December 2026.
 >
 > **New in this build:**
 > - **Stage production:** `asset_ops`, `validate_assets`, `get_mesh_report`, `mesh_setup`, `replace_actors`,
@@ -37,9 +37,13 @@ without a C++ toolchain or a compile-on-open step.
 > - **Content, settings and play-time checks:** `import_files` (textures, sounds, meshes),
 >   `data_table` (rows), `project_settings`, `edit_enum`, `physics_asset`, `nav_query`, and with the game running
 >   `pie_input` and `ability_inspect`.
-> - **Structs, pixels, abilities, cues and EQS (new in this update):** `edit_struct` (rename, reorder, defaults),
+> - **Structs, pixels, abilities, cues and EQS:** `edit_struct` (rename, reorder, defaults),
 >   `texture_pixels` (pixel values, region statistics, PNG export), `gameplay_ability`, `gameplay_cue`, and `eqs`
->   (Environment Queries as text, run for an actor). 408 tools in all.
+>   (Environment Queries as text, run for an actor).
+> - **Engine upgrade, LED plates, curves, morphs and events (new in this update):** `upgrade_check` (reads a closed
+>   project and lists what breaks when moving it to a new engine, e.g. 5.6 -> 5.8), `media_plate` (measure a video or
+>   image sequence against the wall, make a Media Plate, see what it plays), `curve_table`, `morph_targets` and
+>   `seq_events` (event keys in a Level Sequence). Curve tables and morph rename/remove need UE 5.8. 413 tools in all.
 > - **Pose Search add-on**, included (see below), and the script that `carve_under_actor` needs.
 >
 > `AGENTS.md` lists which tool to use for which job. The notes below are from earlier builds.
